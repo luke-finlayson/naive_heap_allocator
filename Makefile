@@ -1,17 +1,27 @@
 CC = gcc
-BUILD=build
-TARGET = $(BUILD)/app.elf
 
-SRCS = $(wildcard *.c)
-HDRS = $(wildcard *.h)
+OUT ?= ./build
+TARGET = $(OUT)/app
 
-OBJS = $(SRCS:.c=.o)
+SRCS := $(wildcard *.c)
+HDRS := $(wildcard *.h)
 
-%.o: %.c $(HDRS)
+OBJS := $(patsubst %.c,$(OUT)/%.o,$(SRCS))
+
+$(OUT)/%.o: %.c $(HDRS)
+	@mkdir -p $(dir $@)
 	$(CC) -Wall -Wextra -Wpedantic -Werror -c $< -o $@
 
 $(TARGET): $(OBJS)
+	@mkdir -p $(OUT)
 	$(CC) -o $(TARGET) $(OBJS)
 
+build:
+	make $(TARGET)
+
+.PHONY: run
+run: $(TARGET)
+	./$(TARGET)
+
 clean:
-	rm -rf $(OBJS) $(TARGET)
+	rm -rf $(OUT)
