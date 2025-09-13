@@ -6,78 +6,110 @@
 #include <stdbool.h>
 #include "allocator.h"
 
+/** THe maximum size of the heap (in octets) */
+#define HEAP_SIZE           (1000000)
+
 
 typedef struct block_header_t
 {
-    /* Flag for signaling if the following block is free for re-allocating */
-    bool is_free;
-
     /* The length (in octets) of the following block */
     size_t length;
+
+    /* Pointer to the next free block */
+    struct block_header_t *next;
 
 } block_header_t;
 
 
 /* Pre-allocated array of memory. */
-static uint8_t heap[MAX_HEAP_SIZE];
+static uint8_t heap[HEAP_SIZE];
 
-/* Pointer to the element after the end of the allocated heap memory  */
-static size_t heap_ptr = 0;
+/* Head of the list of free blocks */
+static block_header_t free_head = {
+    .length = 0,
+    .next = NULL
+};
+
+
+/** @brief Returns a pointer to the next adjacent block header.
+ *
+ * @param header    The source block header.
+ *
+ * @returns         A pointer to the next block header.
+ */
+block_header_t *
+next_of(block_header_t *header)
+{
+    return (block_header_t *)((uint8_t *)header + sizeof(*header) + header->length);
+}
+
+
+void
+allocator_init(void)
+{
+    block_header_t *initial_block = (block_header_t *)heap;
+
+    /*
+     * We initialise the heap by creating a single initial block that fills
+     * the entire space.
+     *
+     * Later on, when allocating, larger blocks will be split up into smaller
+     * blocks as needed.
+     */
+    initial_block->length = HEAP_SIZE - sizeof(*initial_block);
+    initial_block->next = NULL;
+
+    free_head.next = initial_block;
+}
 
 
 void *
 allocator_malloc(size_t size)
 {
-    size_t i;
-    block_header_t *block_header;
+    block_header_t *prev_header = &free_head;
+    block_header_t *current_header = free_head.next;
 
-    /* Return NULL if a non-sensical size was requested */
     if (size == 0) return NULL;
 
-    for (i = 0; i < MAX_HEAP_SIZE;)
+    /* Locate the first free block that will fit the data */
+    while (current_header != NULL)
     {
-        /**
-         * Assume that our heap is valid, and get a reference to the current
-         * block header
-         */
-        block_header = (block_header_t *)(heap + i);
-
-        /* Reached end of allocated heap */
-        if (i == heap_ptr)
+        /* Skip past free blocks that are too small */
+        if (current_header->length < size)
         {
-            /* Return NULL if heap is full */
-            if (size > MAX_HEAP_SIZE - sizeof(*block_header) - i)
-                return NULL;
+            prev_header = current_header;
+            current_header = current_header->next;
 
-            /**
-             * Otherwise, increase the size of the heap
-             * and initialise the new block
-             */
-            block_header->is_free = false;
-            block_header->length = size;
-
-            i += sizeof(*block_header);
-            heap_ptr = i + size;
-
-            return (void *)(heap + i);
+            continue;
         }
 
-        /**
-         * Move the current index past the block header so it points to the
-         * actual block data
-         */
-        i += sizeof(*block_header);
-
-        /* Allocate here, if the current block is free and has space */
-        if (block_header->is_free && size <= block_header->length)
+        /* Split up the target block if it will have enough space leftover */
+        if (current_header->length - size > sizeof(*current_header))
         {
-            block_header->is_free = false;
-            return (void *)(heap + i);
+            block_header_t *new_block_header = (
+                (block_header_t *)((uint8_t *)current_header
+                + sizeof(*current_header)
+                + size)
+            );
+
+            new_block_header->length = (
+                current_header->length
+                - sizeof(*new_block_header)
+                - size
+            );
+            current_header->length = size;
+
+            new_block_header->next = current_header->next;
+            prev_header->next = new_block_header;
+        }
+        /* Otherwise just allocate the entire target block */
+        else
+        {
+            prev_header->next = current_header->next;
         }
 
-        /* Current block is not free, so skip past it */
-        i += block_header->length;
-        continue;
+        current_header->next = NULL;
+        return (void *)((uint8_t *)current_header + sizeof(*current_header));
     }
 
     return NULL;
@@ -87,38 +119,50 @@ allocator_malloc(size_t size)
 void
 allocator_free(void *p)
 {
-    size_t i;
-    block_header_t *block_header;
+    block_header_t *prev_free_header;
+    block_header_t *target_header;
+    block_header_t *next_free_header;
 
-    /* Early exit if given an invalid pointer */
+    /* Ignore obviously invalid pointers */
     if (p == NULL) return;
-    if (p >= (void *)(heap + heap_ptr)) return;
+    if (p < (void *)heap || p > (void*)((uint8_t *)heap + HEAP_SIZE)) return;
 
-    for (i = 0; i < MAX_HEAP_SIZE;)
+    /* Otherwise, assume the given pointer points to the start a valid block */
+    target_header = (block_header_t *)((uint8_t *)p - sizeof(*target_header));
+
+    /* Locate the nearest free neighbours */
+    prev_free_header = &free_head;
+    next_free_header = free_head.next;
+
+    while (next_free_header != NULL && next_free_header < target_header)
     {
-        /* and another exit in case we've overshot the target pointer */
-        if (p < (void *)(heap + i)) return;
+        /* Quit if the target block is already free */
+        if (next_free_header == target_header) return;
 
-        /* or if we are about to overshoot the allocated section of the heap */
-        if (i + sizeof(*block_header) > heap_ptr) return;
+        prev_free_header = next_free_header;
+        next_free_header = next_free_header->next;
+    }
 
-        /**
-         * Assume that our heap is valid, and get a reference to the current
-         * block header
-         */
-        block_header = (block_header_t *)(heap + i);
-        i += sizeof(*block_header);
+    /* Merge with next block if they are adjacent */
+    if (next_free_header == next_of(target_header))
+    {
+        target_header->length += sizeof(*next_free_header) + next_free_header->length;
+        target_header->next = next_free_header->next;
+    }
+    else
+    {
+        target_header->next = next_free_header;
+    }
 
-        /**
-         * Free the block if (and only if) the given pointer points to the
-         * start of the current block data
-         */
-        if (p == (void *)(heap + i))
-        {
-            block_header->is_free = true;
-            return;
-        }
-
-        i += block_header->length;
+    /* Merge with previous block if they are adjacent */
+    if (prev_free_header != &free_head
+        && next_of(prev_free_header) == target_header)
+    {
+        prev_free_header->length += sizeof(*target_header) * target_header->length;
+        prev_free_header->next = target_header->next;
+    }
+    else
+    {
+        prev_free_header->next = target_header;
     }
 }

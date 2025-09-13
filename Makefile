@@ -10,7 +10,7 @@ OBJS := $(patsubst %.c,$(OUT)/%.o,$(SRCS))
 
 $(OUT)/%.o: %.c $(HDRS)
 	@mkdir -p $(dir $@)
-	$(CC) -Wall -Wextra -Wpedantic -Werror -c $< -o $@
+	$(CC) -Wall -Wextra -Wpedantic -Werror $(CFLAGS) -c $< -o $@
 
 $(TARGET): $(OBJS)
 	@mkdir -p $(OUT)
@@ -18,6 +18,11 @@ $(TARGET): $(OBJS)
 
 build:
 	make $(TARGET)
+
+.PHONY: debug
+debug:
+	make clean
+	make CFLAGS="-g -O0"
 
 .PHONY: run
 run: $(TARGET)
